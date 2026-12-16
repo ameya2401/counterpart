@@ -27,8 +27,8 @@ flowchart LR
 ## 2. Frontend Components (`app/` & `components/`)
 
 - `app/layout.tsx` & `app/globals.css`: Loads `Geist` and `Geist_Mono` fonts and configures monochrome Vercel-inspired design tokens.
-- `app/page.tsx`: Main workspace hosting the header, scenario brief, fictional product reference card, and active session / report flow.
-- `components/voice-session.tsx`: Orchestrates session states (`idle`, `listening`, `processing`, `speaking`, `evaluating`, `ended`, `error`), handles turn submission to `/api/customer-turn`, retry recovery without losing turns, text fallback, and end-session evaluation via `/api/evaluate`.
+- `app/page.tsx`: Responsive main workspace hosting the header, scenario brief, fictional product reference card, and active session / report flow.
+- `components/voice-session.tsx`: Orchestrates session states (`idle`, `listening`, `processing`, `speaking`, `evaluating`, `ended`, `error`), enforces single-flight turn submission (`isSubmittingTurnRef`) and single-flight evaluation (`isEvaluatingRef`), cleans up mic and speech synthesis on session end, unmount, and `pagehide`, handles retry recovery without losing turns, and provides text input fallback.
 - `components/status-indicator.tsx`: Displays current session state (`Ready`, `Listening`, `Processing`, `Speaking`, `Evaluating`, `Session Ended`, `Attention Needed`), active speaker, and turn count (`Turns N/12`).
 - `components/transcript.tsx`: Renders the live scrollable conversation log between `Neha (Customer)` and `You (Representative)` plus live interim recognition previews.
 - `components/session-report.tsx`: Renders the post-session coaching report (overall percentage & total out of 25, customer main concern, price objection handling, 5 criteria `0–5` with transcript evidence quotes, strengths, missed opportunities, specific improvement, recommended next practice objective, coaching note) with **Copy Report** and **Download Report** (`.md`) controls.
@@ -41,7 +41,7 @@ All Web Speech API interactions live in `lib/speech.ts`, separated from React re
 - **Capability & Permission Checks:** Detects `window.SpeechRecognition || window.webkitSpeechRecognition` and `window.speechSynthesis`, and probes microphone permission upfront via `navigator.mediaDevices.getUserMedia({ audio: true })` (immediately stopping tracks so Web Speech API can acquire the mic).
 - **Speech Recognition:** Configures `continuous = false`, `interimResults = true`, `maxAlternatives = 1`, and `lang = "en-IN"`. Guarantees at most one final emission per recognition run and refuses to start while `speechSynthesis.speaking` is true.
 - **Speech Synthesis:** Speaks Neha's reply via `SpeechSynthesisUtterance` (preferring an `en-IN` voice when available) and resumes microphone listening only inside `utterance.onend`.
-- **Cleanup:** Aborts active recognition and cancels `window.speechSynthesis` on session end or component unmount.
+- **Cleanup:** Aborts active recognition and cancels `window.speechSynthesis` on session end, component unmount, or browser `pagehide`.
 
 ---
 
@@ -59,19 +59,25 @@ Counterpart uses the official `@google/genai` SDK (`^3.10.0`) exclusively on the
   ```
 - Verified method signature (`node_modules/@google/genai/dist/genai.d.ts`):
   ```ts
-  const interaction = await ai.interactions.create({
-    model,
-    system_instruction: params.systemInstruction,
-    input: params.input, // Array<Step> for customer turns, formatted transcript string for evaluation
-    store: false,
-    generation_config: {
-      max_output_tokens,
-      temperature,
+  const interaction = await ai.interactions.create(
+    {
+      model,
+      system_instruction: params.systemInstruction,
+      input: params.input, // Array<Step> for customer turns, formatted transcript string for evaluation
+      store: false,
+      generation_config: {
+        max_output_tokens,
+        temperature,
+      },
+      response_format, // { type: "text", mime_type: "application/json", schema } for evaluation
     },
-    response_format, // { type: "text", mime_type: "application/json", schema } for evaluation
-  });
+    {
+      timeout: 20000,
+      maxRetries: 1,
+    }
+  );
   ```
-- Text extraction reads `interaction.output_text` (or falls back to `interaction.steps` `model_output` text blocks) and throws a typed `GeminiServiceError` on missing key, rate limits (`429`), auth failures, or empty responses.
+- Text extraction reads `interaction.output_text` (or falls back to `interaction.steps` `model_output` text blocks) and throws a typed `GeminiServiceError` on missing key (`500`), rate limits (`429`), auth failures (`502`), invalid model/payload (`502`), timeouts (`504`), or empty responses (`502`).
 
 ---
 
@@ -85,12 +91,12 @@ Counterpart uses the official `@google/genai` SDK (`^3.10.0`) exclusively on the
 ### `POST /api/customer-turn`
 - **Input:** `{ scenarioId: string, currentStatement: string, history: ConversationHistoryItem[] }` (validated and bounded server-side).
 - **Action:** Loads `getServerCustomerPersona(scenarioId)`, builds roleplay prompt + alternating steps, and calls `runModelInteraction(...)`.
-- **Output:** `{ reply: string }` on `200 OK`; `{ error: string, code: string }` on `400`/`429`/`500`/`502`.
+- **Output:** `{ reply: string }` on `200 OK`; `{ error: string, code: string }` on `400`/`429`/`500`/`502`/`504`.
 
 ### `POST /api/evaluate`
 - **Input:** `{ scenarioId: string, transcript: ConversationHistoryItem[] }` (requires at least one representative turn).
 - **Action:** Calls `runModelInteraction(...)` with `EVALUATION_RESPONSE_FORMAT` and validates output with `parseAndValidateCoachingReport`.
-- **Output:** `{ report: CoachingReport }` on `200 OK`; `{ error: string, code: string }` on `400`/`429`/`500`/`502`.
+- **Output:** `{ report: CoachingReport }` on `200 OK`; `{ error: string, code: string }` on `400`/`429`/`500`/`502`/`504`.
 
 ---
 
@@ -99,7 +105,7 @@ Counterpart uses the official `@google/genai` SDK (`^3.10.0`) exclusively on the
 | Variable | Scope | Default | Purpose |
 | --- | --- | --- | --- |
 | `GEMINI_API_KEY` | Server-only | _(required)_ | Authenticates `@google/genai` requests to Gemini |
-| `GEMINI_MODEL` | Server-only | `gemini-4-hydrogen` | Selects the Gemini model passed to `ai.interactions.create` |
+| `GEMINI_MODEL` | Server-only | `gemini-4-hydrogen` (set `gemini-3.1-flash-lite` if default stalls) | Selects the Gemini model passed to `ai.interactions.create` |
 
 ---
 

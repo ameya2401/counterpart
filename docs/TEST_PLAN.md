@@ -1,7 +1,7 @@
 # Manual Test Plan
 
 Target environment: **Chrome Desktop** (`http://localhost:3000` or HTTPS Vercel deployment).
-Record actual execution results in `docs/FAILURE_LOG.md`. Do not mark any case as passed until verified directly after final edits.
+Record actual execution results in `docs/FAILURE_LOG.md` and the blank real-person results table below. Do not mark any case as passed until verified directly in the browser.
 
 ---
 
@@ -44,7 +44,7 @@ Record actual execution results in `docs/FAILURE_LOG.md`. Do not mark any case a
   - Variant B: Complete 12 representative turns.
 - **Expected:**
   - Active speech recognition aborts immediately and any ongoing `speechSynthesis` audio cancels immediately.
-  - App transitions to `Evaluating` and calls `POST /api/evaluate`.
+  - App transitions to `Evaluating` and calls `POST /api/evaluate` (preventing simultaneous evaluation calls).
 
 ## TC-07: Transcript Accuracy & Integrity
 - **Steps:** Review the full transcript during the call, after ending the session, and after triggering an API failure on `/api/customer-turn`.
@@ -74,3 +74,30 @@ Record actual execution results in `docs/FAILURE_LOG.md`. Do not mark any case a
 - **Expected:**
   - **Copy Report** copies the formatted Markdown report + transcript to the clipboard and confirms `Copied Report`.
   - **Download Report** saves `counterpart-coaching-report-YYYY-MM-DD.md` containing overall score, 5 criteria with evidence, strengths, missed opportunities, improvement, practice objective, coaching note, and transcript.
+
+---
+
+## Real-Person Testing Procedure
+
+Share the deployed `https://` Vercel URL with a friend or colleague on **Chrome Desktop** (with headphones/speakers and a microphone) and give them minimal coaching beforehand:
+
+1. **Open the deployed application** in Chrome Desktop and briefly read the Scenario Brief and Product Reference Card on the left.
+2. **Start a conversation** by clicking **Start Voice Session** and allowing microphone access when Chrome prompts. Listen to Neha's opening objection.
+3. **Handle the customer's price objection** across 3–5 spoken turns (discovery questions, explaining the fictional ₹10 lakh / ₹18,400 / 1 restoration / 24-month waiting period terms, and proposing a next step).
+4. **Finish the session** by clicking **End Session** and waiting for the evaluation to complete.
+5. **Review the feedback** on the Post-Call Coaching Report (scores, transcript quotes, strengths, missed opportunities, recommended objective) and test **Copy Report** / **Download Report**.
+
+Ask them afterward:
+- Did anything feel confusing or break during voice capture/playback?
+- Did Neha feel realistic as a sceptical customer?
+- Was the coaching report useful and accurate to what they actually said?
+
+---
+
+## Final Test Results (Real-Person Testing)
+
+_Leave blank until a real person has completed the procedure above._
+
+| Tester | Date | Browser / OS | Outcome | Actual Observations |
+| --- | --- | --- | --- | --- |
+| _Pending_ | _Pending_ | _Pending_ | _Pending_ | _Not yet tested by an external person._ |
