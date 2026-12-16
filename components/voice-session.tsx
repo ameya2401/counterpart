@@ -7,7 +7,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { getMockCustomerReply } from "@/lib/mock-customer";
 import { DEFAULT_RECOGNITION_LANG, RENEWAL_SCENARIO } from "@/lib/scenario";
 import {
   ensureMicrophonePermission,
@@ -18,6 +17,10 @@ import {
   type RecognitionHandle,
 } from "@/lib/speech";
 import type {
+  CoachingReport,
+  ConversationHistoryItem,
+  CustomerTurnResponse,
+  EvaluateResponse,
   InputMethod,
   SessionStatus,
   Speaker,
@@ -72,6 +75,67 @@ function createTurn(
   };
 }
 
+function toHistoryItems(turns: TranscriptTurn[]): ConversationHistoryItem[] {
+  return turns.map((turn) => ({
+    speaker: turn.speaker,
+    text: turn.text,
+  }));
+}
+
+async function requestCustomerTurn(
+  history: ConversationHistoryItem[],
+  currentStatement: string
+): Promise<string> {
+  const response = await fetch("/api/customer-turn", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      scenarioId: RENEWAL_SCENARIO.id,
+      currentStatement,
+      history,
+    }),
+  });
+
+  const payload = (await response.json().catch(() => null)) as
+    | (CustomerTurnResponse & { error?: string })
+    | null;
+
+  if (!response.ok || !payload || typeof payload.reply !== "string") {
+    throw new Error(
+      payload?.error ||
+        `Customer turn request failed (${response.status}). Please retry.`
+    );
+  }
+
+  return payload.reply;
+}
+
+async function requestEvaluation(
+  turns: TranscriptTurn[]
+): Promise<CoachingReport> {
+  const response = await fetch("/api/evaluate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      scenarioId: RENEWAL_SCENARIO.id,
+      transcript: toHistoryItems(turns),
+    }),
+  });
+
+  const payload = (await response.json().catch(() => null)) as
+    | (EvaluateResponse & { error?: string })
+    | null;
+
+  if (!response.ok || !payload || !payload.report) {
+    throw new Error(
+      payload?.error ||
+        `Evaluation request failed (${response.status}). Please retry.`
+    );
+  }
+
+  return payload.report;
+}
+
 export function VoiceSession() {
   const capabilities = useSyncExternalStore(
     subscribeCapabilities,
@@ -84,9 +148,14 @@ export function VoiceSession() {
   const [transcript, setTranscript] = useState<TranscriptTurn[]>([]);
   const [interimText, setInterimText] = useState("");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [pendingRetryStatement, setPendingRetryStatement] = useState<string | null>(
+    null
+  );
   const [voiceModeEnabled, setVoiceModeEnabled] = useState(false);
   const [textDraft, setTextDraft] = useState("");
   const [limitReached, setLimitReached] = useState(false);
+  const [report, setReport] = useState<CoachingReport | null>(null);
+  const [evaluationError, setEvaluationError] = useState<string | null>(null);
 
   const sessionRunIdRef = useRef(0);
   const isSubmittingTurnRef = useRef(false);
@@ -127,21 +196,62 @@ export function VoiceSession() {
     (turn) => turn.speaker === "representative"
   ).length;
 
+  const runEvaluation = useCallback(async (turnsToEvaluate: TranscriptTurn[]) => {
+    const runId = sessionRunIdRef.current;
+    const hasRepTurns = turnsToEvaluate.some(
+      (t) => t.speaker === "representative"
+    );
+
+    if (!hasRepTurns) {
+      setReport(null);
+      setEvaluationError(null);
+      setStatus("ended");
+      return;
+    }
+
+    setStatus("evaluating");
+    setCurrentSpeaker(null);
+    setEvaluationError(null);
+    setReport(null);
+
+    try {
+      const evaluatedReport = await requestEvaluation(turnsToEvaluate);
+      if (runId !== sessionRunIdRef.current) return;
+      setReport(evaluatedReport);
+      setStatus("ended");
+    } catch (err) {
+      if (runId !== sessionRunIdRef.current) return;
+      setEvaluationError(
+        err instanceof Error
+          ? err.message
+          : "Could not generate coaching report. Your transcript is preserved."
+      );
+      setStatus("ended");
+    }
+  }, []);
+
   const finishSession = useCallback(
     (reachedLimit: boolean) => {
       sessionRunIdRef.current += 1;
       isSubmittingTurnRef.current = false;
       stopActiveAudioAndMic();
       setCurrentSpeaker(null);
+      setErrorMessage(null);
+      setPendingRetryStatement(null);
       setLimitReached(reachedLimit);
-      setStatus("ended");
+      void runEvaluation(transcriptRef.current);
     },
-    [stopActiveAudioAndMic]
+    [runEvaluation, stopActiveAudioAndMic]
   );
 
   const beginListeningRef = useRef<(runId: number) => void>(() => {});
   const submitTurnRef = useRef<
-    (text: string, method: InputMethod, runId: number) => Promise<void>
+    (
+      text: string,
+      method: InputMethod,
+      runId: number,
+      isRetry?: boolean
+    ) => Promise<void>
   >(async () => {});
 
   const speakAndThenListen = useCallback(
@@ -188,7 +298,8 @@ export function VoiceSession() {
     submitTurnRef.current = async (
       rawText: string,
       method: InputMethod,
-      runId: number
+      runId: number,
+      isRetry = false
     ) => {
       const cleaned = rawText.trim();
       if (!cleaned) {
@@ -208,13 +319,28 @@ export function VoiceSession() {
 
       isSubmittingTurnRef.current = true;
       setErrorMessage(null);
+      setPendingRetryStatement(null);
 
-      const repTurn = createTurn("representative", cleaned, method);
-      const nextTranscript = [...transcriptRef.current, repTurn];
-      transcriptRef.current = nextTranscript;
-      setTranscript(nextTranscript);
+      let priorHistory: ConversationHistoryItem[];
+      let updatedTranscript: TranscriptTurn[];
 
-      const repCount = nextTranscript.filter(
+      if (isRetry) {
+        const current = transcriptRef.current;
+        const lastTurn = current[current.length - 1];
+        priorHistory =
+          lastTurn && lastTurn.speaker === "representative"
+            ? toHistoryItems(current.slice(0, -1))
+            : toHistoryItems(current);
+        updatedTranscript = current;
+      } else {
+        priorHistory = toHistoryItems(transcriptRef.current);
+        const repTurn = createTurn("representative", cleaned, method);
+        updatedTranscript = [...transcriptRef.current, repTurn];
+        transcriptRef.current = updatedTranscript;
+        setTranscript(updatedTranscript);
+      }
+
+      const repCount = updatedTranscript.filter(
         (t) => t.speaker === "representative"
       ).length;
 
@@ -222,7 +348,7 @@ export function VoiceSession() {
       setCurrentSpeaker("customer");
 
       try {
-        const reply = await getMockCustomerReply(nextTranscript, cleaned);
+        const reply = await requestCustomerTurn(priorHistory, cleaned);
         if (runId !== sessionRunIdRef.current) return;
 
         const customerTurn = createTurn("customer", reply);
@@ -232,13 +358,16 @@ export function VoiceSession() {
 
         isSubmittingTurnRef.current = false;
         speakAndThenListen(reply, runId, repCount);
-      } catch {
+      } catch (err) {
         if (runId !== sessionRunIdRef.current) return;
         isSubmittingTurnRef.current = false;
         setCurrentSpeaker("representative");
         setStatus("error");
+        setPendingRetryStatement(cleaned);
         setErrorMessage(
-          "Could not generate customer response. Your turn is preserved—please try again."
+          err instanceof Error
+            ? err.message
+            : "Could not get Neha's response. Your turn is preserved—please retry."
         );
       }
     };
@@ -306,6 +435,9 @@ export function VoiceSession() {
     isSubmittingTurnRef.current = false;
     setLimitReached(false);
     setErrorMessage(null);
+    setPendingRetryStatement(null);
+    setReport(null);
+    setEvaluationError(null);
     setTextDraft("");
 
     let canUseVoice = capabilities.recognitionSupported;
@@ -340,11 +472,17 @@ export function VoiceSession() {
       );
       return;
     }
-    if (status === "speaking" || status === "processing" || status === "ended") {
+    if (
+      status === "speaking" ||
+      status === "processing" ||
+      status === "evaluating" ||
+      status === "ended"
+    ) {
       return;
     }
 
     setErrorMessage(null);
+    setPendingRetryStatement(null);
     voiceModeRef.current = true;
     setVoiceModeEnabled(true);
     beginListeningRef.current(sessionRunIdRef.current);
@@ -357,9 +495,25 @@ export function VoiceSession() {
     }
   }
 
+  function handleRetryLastTurn() {
+    if (!pendingRetryStatement) return;
+    void submitTurnRef.current(
+      pendingRetryStatement,
+      "voice",
+      sessionRunIdRef.current,
+      true
+    );
+  }
+
   function handleTextSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (status === "idle" || status === "ended" || status === "processing" || status === "speaking") {
+    if (
+      status === "idle" ||
+      status === "ended" ||
+      status === "evaluating" ||
+      status === "processing" ||
+      status === "speaking"
+    ) {
       return;
     }
 
@@ -381,12 +535,16 @@ export function VoiceSession() {
     setTranscript([]);
     setCurrentSpeaker(null);
     setErrorMessage(null);
+    setPendingRetryStatement(null);
+    setReport(null);
+    setEvaluationError(null);
     setTextDraft("");
     setLimitReached(false);
     setStatus("idle");
   }
 
-  const isSessionActive = status !== "idle" && status !== "ended";
+  const isSessionActive =
+    status !== "idle" && status !== "ended" && status !== "evaluating";
   const canSubmitTurn =
     isSessionActive && status !== "processing" && status !== "speaking";
 
@@ -403,12 +561,23 @@ export function VoiceSession() {
       {errorMessage && (
         <div
           role="alert"
-          className="rounded-[12px] border border-[#ebebeb] bg-[#ffffff] px-4 py-3 text-[13px] leading-5 text-[#c50000]"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-[#ebebeb] bg-[#ffffff] px-4 py-3 text-[13px] leading-5 text-[#c50000]"
         >
-          <span className="font-mono text-[11px] font-medium uppercase tracking-wider text-[#ee0000]">
-            Notice:{" "}
-          </span>
-          {errorMessage}
+          <div>
+            <span className="font-mono text-[11px] font-medium uppercase tracking-wider text-[#ee0000]">
+              Notice:{" "}
+            </span>
+            {errorMessage}
+          </div>
+          {pendingRetryStatement && (
+            <button
+              type="button"
+              onClick={handleRetryLastTurn}
+              className="h-8 shrink-0 rounded-[6px] bg-[#171717] px-3 text-[13px] font-medium text-[#ffffff] transition-colors hover:bg-[#333333]"
+            >
+              Retry Last Turn
+            </button>
+          )}
         </div>
       )}
 
@@ -476,7 +645,7 @@ export function VoiceSession() {
         </p>
       </div>
 
-      {/* Text Input Fallback (always honest, clearly labeled) */}
+      {/* Text Input Fallback */}
       {isSessionActive && (
         <form
           onSubmit={handleTextSubmit}
@@ -492,7 +661,7 @@ export function VoiceSession() {
                 : "Text Input Fallback (Active — Not Voice)"}
             </label>
             <span className="font-mono text-[11px] text-[#8f8f8f]">
-              Mock Customer (Phase 1)
+              Gemini Customer Simulation
             </span>
           </div>
           <div className="flex flex-col gap-2 sm:flex-row">
@@ -520,11 +689,16 @@ export function VoiceSession() {
         </form>
       )}
 
-      {status === "ended" && (
+      {(status === "evaluating" || status === "ended") && (
         <SessionReport
           turns={transcript}
           customerName={RENEWAL_SCENARIO.customerName}
+          scenarioTitle={RENEWAL_SCENARIO.title}
           limitReached={limitReached}
+          isEvaluating={status === "evaluating"}
+          evaluationError={evaluationError}
+          report={report}
+          onRetryEvaluation={() => void runEvaluation(transcriptRef.current)}
           onReset={handleResetToStart}
         />
       )}
