@@ -4,22 +4,22 @@
 
 Counterpart uses a thin Next.js App Router architecture:
 - **Browser client** manages the UI state machine, in-memory transcript, Web Speech API recognition (`SpeechRecognition` / `webkitSpeechRecognition`), and speech synthesis (`window.speechSynthesis`).
-- **Next.js API routes** (`/api/customer-turn` and `/api/evaluate`) act as the sole boundary to Google Gemini via the official `@google/genai` SDK (`^3.10.0`), ensuring `GEMINI_API_KEY` remains strictly server-side.
+- **Next.js API routes** (`/api/customer-turn` and `/api/evaluate`) act as the sole boundary to Google Gemini via the official `@google/genai` SDK (`^3.10.0`), ensuring `GEMINI_API_KEY` and hidden customer persona context remain strictly server-side.
 
 ```mermaid
 flowchart LR
     User["Sales Rep (Chrome Desktop)"] -->|Mic Audio / Text Fallback| Speech["lib/speech.ts\n(Web Speech API)"]
     Speech -->|Final Transcript Text| UI["components/voice-session.tsx\n(Session State & In-Memory Transcript)"]
     UI -->|POST /api/customer-turn| TurnAPI["app/api/customer-turn/route.ts"]
-    TurnAPI -->|ai.interactions.create| Gemini["lib/gemini.ts\n(@google/genai Interactions API)"]
+    TurnAPI -->|System Prompt + Alternating Steps| Gemini["lib/gemini.ts\n(@google/genai Interactions API)"]
     Gemini -->|Customer Reply Text| TurnAPI
     TurnAPI -->|JSON Reply| UI
     UI -->|Speak Text| Speech
     Speech -->|Audio via speechSynthesis\n+ onend -> resume mic| User
     UI -->|End Session\nPOST /api/evaluate| EvalAPI["app/api/evaluate/route.ts"]
-    EvalAPI -->|ai.interactions.create + response_format| Gemini
-    Gemini -->|Structured JSON| EvalAPI
-    EvalAPI -->|Validated Report| Report["components/session-report.tsx\n(Copy / Download)"]
+    EvalAPI -->|ai.interactions.create + TextResponseFormat JSON Schema| Gemini
+    Gemini -->|Structured JSON| EvalParser["lib/evaluation.ts\n(Validate & Compute %)"]
+    EvalParser -->|Validated CoachingReport| Report["components/session-report.tsx\n(Copy / Download .md)"]
 ```
 
 ---
@@ -28,20 +28,20 @@ flowchart LR
 
 - `app/layout.tsx` & `app/globals.css`: Loads `Geist` and `Geist_Mono` fonts and configures monochrome Vercel-inspired design tokens.
 - `app/page.tsx`: Main workspace hosting the header, scenario brief, fictional product reference card, and active session / report flow.
-- `components/voice-session.tsx`: Orchestrates session states (`idle`, `listening`, `thinking`, `speaking`, `evaluating`, `report`, `error`), handles turn submission, text fallback, and error recovery without discarding the transcript.
-- `components/status-indicator.tsx`: Displays current session state (`Ready`, `Listening`, `Customer thinking`, `Neha speaking`, `Evaluating`, `Error`) and Chrome desktop turn-based notice.
-- `components/transcript.tsx`: Renders the live scrollable conversation log between `Neha (Customer)` and `You (Representative)`.
-- `components/session-report.tsx`: Renders the post-session coaching report (overall score, category scores with transcript evidence, strengths, improvements, one recommended practice action) with Copy and Download controls.
+- `components/voice-session.tsx`: Orchestrates session states (`idle`, `listening`, `processing`, `speaking`, `evaluating`, `ended`, `error`), handles turn submission to `/api/customer-turn`, retry recovery without losing turns, text fallback, and end-session evaluation via `/api/evaluate`.
+- `components/status-indicator.tsx`: Displays current session state (`Ready`, `Listening`, `Processing`, `Speaking`, `Evaluating`, `Session Ended`, `Attention Needed`), active speaker, and turn count (`Turns N/12`).
+- `components/transcript.tsx`: Renders the live scrollable conversation log between `Neha (Customer)` and `You (Representative)` plus live interim recognition previews.
+- `components/session-report.tsx`: Renders the post-session coaching report (overall percentage & total out of 25, customer main concern, price objection handling, 5 criteria `0–5` with transcript evidence quotes, strengths, missed opportunities, specific improvement, recommended next practice objective, coaching note) with **Copy Report** and **Download Report** (`.md`) controls.
 
 ---
 
 ## 3. Browser Speech Modules (`lib/speech.ts`)
 
 All Web Speech API interactions live in `lib/speech.ts`, separated from React rendering logic:
-- **Capability detection:** Checks for `window.SpeechRecognition || window.webkitSpeechRecognition` and `window.speechSynthesis`.
-- **Speech Recognition:** Configures `continuous = false`, `interimResults = true` (or `false` for simple finalized turns), and `lang = "en-IN"` / `"en-US"`. Maps browser errors (`not-allowed`, `no-speech`, `audio-capture`, `network`) to user-friendly error codes.
-- **Speech Synthesis:** Speaks Neha's reply via `SpeechSynthesisUtterance` and invokes callbacks on `onstart`, `onend`, and `onerror`. The UI only restarts microphone listening inside `onend` (or explicit user retry) so the microphone never records AI audio output.
-- **Cleanup:** Exposes cancellation helpers to abort recognition and call `window.speechSynthesis.cancel()` when ending a session or unmounting.
+- **Capability & Permission Checks:** Detects `window.SpeechRecognition || window.webkitSpeechRecognition` and `window.speechSynthesis`, and probes microphone permission upfront via `navigator.mediaDevices.getUserMedia({ audio: true })` (immediately stopping tracks so Web Speech API can acquire the mic).
+- **Speech Recognition:** Configures `continuous = false`, `interimResults = true`, `maxAlternatives = 1`, and `lang = "en-IN"`. Guarantees at most one final emission per recognition run and refuses to start while `speechSynthesis.speaking` is true.
+- **Speech Synthesis:** Speaks Neha's reply via `SpeechSynthesisUtterance` (preferring an `en-IN` voice when available) and resumes microphone listening only inside `utterance.onend`.
+- **Cleanup:** Aborts active recognition and cancels `window.speechSynthesis` on session end or component unmount.
 
 ---
 
@@ -49,39 +49,48 @@ All Web Speech API interactions live in `lib/speech.ts`, separated from React re
 
 Counterpart uses the official `@google/genai` SDK (`^3.10.0`) exclusively on the server via the **Interactions API**:
 
-- Client initialization:
+- Client initialization (`lib/gemini.ts`):
   ```ts
   const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
   ```
 - Model selection:
   ```ts
-  const model = process.env.GEMINI_MODEL || "gemini-4-hydrogen";
+  const model = process.env.GEMINI_MODEL?.trim() || "gemini-4-hydrogen";
   ```
 - Verified method signature (`node_modules/@google/genai/dist/genai.d.ts`):
   ```ts
   const interaction = await ai.interactions.create({
     model,
-    system_instruction,
-    input,
-    generation_config,
-    response_format, // used on evaluation for strict JSON schema compliance
+    system_instruction: params.systemInstruction,
+    input: params.input, // Array<Step> for customer turns, formatted transcript string for evaluation
+    store: false,
+    generation_config: {
+      max_output_tokens,
+      temperature,
+    },
+    response_format, // { type: "text", mime_type: "application/json", schema } for evaluation
   });
   ```
-- Text extraction reads `interaction.output_text` (or falls back to extracting text steps if needed) and throws an explicit error if empty.
+- Text extraction reads `interaction.output_text` (or falls back to `interaction.steps` `model_output` text blocks) and throws a typed `GeminiServiceError` on missing key, rate limits (`429`), auth failures, or empty responses.
 
 ---
 
-## 5. Server API Routes
+## 5. Server API Routes & Domain Modules
+
+### `lib/scenario.ts`, `lib/prompts.ts`, `lib/evaluation.ts`
+- `lib/scenario.ts`: Holds public `RENEWAL_SCENARIO` constants and server-only `SERVER_PERSONAS` (`getServerCustomerPersona`) with Neha's hidden motivations and policy ground truth.
+- `lib/prompts.ts`: Builds the roleplay system prompt (`buildCustomerSystemPrompt`), strictly alternating `user_input` / `model_output` conversation steps (`buildCustomerConversationSteps`), and evidence-grounded evaluation prompts (`buildEvaluationSystemPrompt`, `buildEvaluationInputPrompt`).
+- `lib/evaluation.ts`: Defines `EVALUATION_RESPONSE_FORMAT` and `parseAndValidateCoachingReport`, validating all 5 criteria (`0–5`), stripping accidental code fences, rejecting malformed JSON, and computing `overallPercentage = Math.round((totalScore / 25) * 100)` deterministically.
 
 ### `POST /api/customer-turn`
-- **Input:** `{ messages: TranscriptTurn[], previousInteractionId?: string }` (validated server-side).
-- **Action:** Builds system instruction from `lib/prompts.ts` + `lib/scenario.ts` and calls `ai.interactions.create(...)`.
-- **Output:** `{ reply: string, interactionId?: string }` on `200 OK`; `{ error: string }` on `400`/`500`/`502`.
+- **Input:** `{ scenarioId: string, currentStatement: string, history: ConversationHistoryItem[] }` (validated and bounded server-side).
+- **Action:** Loads `getServerCustomerPersona(scenarioId)`, builds roleplay prompt + alternating steps, and calls `runModelInteraction(...)`.
+- **Output:** `{ reply: string }` on `200 OK`; `{ error: string, code: string }` on `400`/`429`/`500`/`502`.
 
 ### `POST /api/evaluate`
-- **Input:** `{ messages: TranscriptTurn[] }` (must include at least one representative turn).
-- **Action:** Builds evaluation prompt from `lib/prompts.ts` + `lib/scenario.ts` and calls `ai.interactions.create(...)` with JSON schema `response_format`. Validates and parses response in `lib/evaluation.ts`.
-- **Output:** `{ report: CoachingReport }` on `200 OK`; `{ error: string }` on `400`/`500`/`502`.
+- **Input:** `{ scenarioId: string, transcript: ConversationHistoryItem[] }` (requires at least one representative turn).
+- **Action:** Calls `runModelInteraction(...)` with `EVALUATION_RESPONSE_FORMAT` and validates output with `parseAndValidateCoachingReport`.
+- **Output:** `{ report: CoachingReport }` on `200 OK`; `{ error: string, code: string }` on `400`/`429`/`500`/`502`.
 
 ---
 
@@ -96,8 +105,8 @@ Counterpart uses the official `@google/genai` SDK (`^3.10.0`) exclusively on the
 
 ## 7. Data Flow During a Conversation
 
-1. **Session Start:** Client enters session, displays Neha's opening objection, and speaks it via `speechSynthesis`.
-2. **User Turn:** `utterance.onend` transitions state to `listening` and starts `SpeechRecognition`. User speaks; final transcript is appended to `messages[]`.
-3. **AI Turn:** Client sends `messages[]` to `POST /api/customer-turn`. Server calls Gemini Interactions API and returns Neha's reply. Client appends reply to `messages[]`, transitions to `speaking`, and plays audio.
-4. **Loop:** When `speechSynthesis` finishes, state returns to `listening` for the next rep turn.
-5. **Session End & Evaluation:** User clicks **End Session**. Speech APIs stop immediately. Client sends `messages[]` to `POST /api/evaluate`. Server calls Gemini with structured JSON schema, validates output via `lib/evaluation.ts`, and returns the coaching report to display, copy, or download.
+1. **Session Start:** Client plays `RENEWAL_SCENARIO.openingStatement` via `speechSynthesis` and records it as Turn 1.
+2. **User Turn:** `utterance.onend` transitions state to `listening` and starts `SpeechRecognition` (`en-IN`). Final speech (or text fallback) appends to `transcript[]`.
+3. **AI Turn:** Client sends `{ scenarioId, currentStatement, history }` to `POST /api/customer-turn`. Server calls `ai.interactions.create(...)` and returns Neha's reply. Client appends reply to `transcript[]`, transitions to `speaking`, and plays audio.
+4. **Loop:** When `speechSynthesis` finishes, state returns to `listening` (up to 12 representative turns). If `/api/customer-turn` fails, the rep's turn stays preserved in `transcript[]` and **Retry Last Turn** re-sends it cleanly.
+5. **Session End & Evaluation:** User clicks **End Session** (or hits 12 turns). Speech APIs stop immediately. Client sends `transcript[]` to `POST /api/evaluate`, receives the validated `CoachingReport`, and renders it with **Copy Report** and **Download Report** (`.md`).

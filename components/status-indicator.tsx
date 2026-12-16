@@ -52,10 +52,16 @@ function getStatusDisplay(
         detail: "Neha is considering your response...",
         dotClass: "bg-[#f5a623] animate-pulse",
       };
+    case "evaluating":
+      return {
+        label: "Evaluating",
+        detail: "Analyzing your transcript and building your coaching report...",
+        dotClass: "bg-[#0070f3] animate-pulse",
+      };
     case "ended":
       return {
         label: "Session Ended",
-        detail: "Review your transcript below or start a new practice call.",
+        detail: "Review your coaching report and transcript below.",
         dotClass: "bg-[#171717]",
       };
     case "error":
@@ -63,8 +69,8 @@ function getStatusDisplay(
         label: "Attention Needed",
         detail:
           currentSpeaker === "representative"
-            ? "Check microphone status or continue with text input."
-            : "Recoverable session issue. Your transcript is preserved.",
+            ? "Check microphone status, retry your turn, or continue with text input."
+            : "Recoverable issue encountered. Your transcript is preserved.",
         dotClass: "bg-[#ee0000]",
       };
   }
