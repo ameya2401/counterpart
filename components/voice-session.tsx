@@ -159,6 +159,7 @@ export function VoiceSession() {
 
   const sessionRunIdRef = useRef(0);
   const isSubmittingTurnRef = useRef(false);
+  const isEvaluatingRef = useRef(false);
   const recognitionHandleRef = useRef<RecognitionHandle | null>(null);
   const cancelSpeechRef = useRef<(() => void) | null>(null);
   const transcriptRef = useRef<TranscriptTurn[]>([]);
@@ -186,8 +187,15 @@ export function VoiceSession() {
   }, []);
 
   useEffect(() => {
-    return () => {
+    const handlePageHide = () => {
       sessionRunIdRef.current += 1;
+      stopActiveAudioAndMic();
+    };
+    window.addEventListener("pagehide", handlePageHide);
+    return () => {
+      window.removeEventListener("pagehide", handlePageHide);
+      sessionRunIdRef.current += 1;
+      isEvaluatingRef.current = false;
       stopActiveAudioAndMic();
     };
   }, [stopActiveAudioAndMic]);
@@ -197,6 +205,10 @@ export function VoiceSession() {
   ).length;
 
   const runEvaluation = useCallback(async (turnsToEvaluate: TranscriptTurn[]) => {
+    if (isEvaluatingRef.current) {
+      return;
+    }
+
     const runId = sessionRunIdRef.current;
     const hasRepTurns = turnsToEvaluate.some(
       (t) => t.speaker === "representative"
@@ -209,6 +221,7 @@ export function VoiceSession() {
       return;
     }
 
+    isEvaluatingRef.current = true;
     setStatus("evaluating");
     setCurrentSpeaker(null);
     setEvaluationError(null);
@@ -227,6 +240,8 @@ export function VoiceSession() {
           : "Could not generate coaching report. Your transcript is preserved."
       );
       setStatus("ended");
+    } finally {
+      isEvaluatingRef.current = false;
     }
   }, []);
 
@@ -433,6 +448,7 @@ export function VoiceSession() {
 
     stopActiveAudioAndMic();
     isSubmittingTurnRef.current = false;
+    isEvaluatingRef.current = false;
     setLimitReached(false);
     setErrorMessage(null);
     setPendingRetryStatement(null);
@@ -530,6 +546,7 @@ export function VoiceSession() {
   function handleResetToStart() {
     sessionRunIdRef.current += 1;
     isSubmittingTurnRef.current = false;
+    isEvaluatingRef.current = false;
     stopActiveAudioAndMic();
     transcriptRef.current = [];
     setTranscript([]);

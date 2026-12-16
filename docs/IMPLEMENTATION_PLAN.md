@@ -3,9 +3,9 @@
 ## Status Summary
 
 - **Project Initialisation:** Complete (Next.js `16.5.2` + TypeScript + Tailwind CSS + `@google/genai` `^3.10.0`, directory layout, `AGENTS.md`, `SKILL.md`, `.env.example`, `.gitignore`, and `docs/` created; `DESIGN-vercel.md` preserved).
-- **Phase 1:** Code & production build complete (`npm run lint` and `npm run build` passed; live Chrome voice/mic test pending Phase 3 manual run).
-- **Phase 2:** Code & production build complete (`npm run lint`, `npm run build`, and client-bundle isolation check passed; live Gemini API & Chrome end-to-end test pending Phase 3 manual run).
-- **Phase 3:** Pending
+- **Phase 1:** Complete (`npm run lint` and `npm run build` passed).
+- **Phase 2:** Complete (`npm run lint`, `npm run build`, and client-bundle isolation check passed).
+- **Phase 3:** Build, API, security, and documentation checks complete; live Chrome Desktop voice/UI test, Vercel deployment, and real-person testing await execution.
 
 ---
 
@@ -33,7 +33,7 @@ Connect server-side Gemini Interactions API routes for realistic customer rolepl
 
 - [x] Store server-side customer persona & hidden context (`SERVER_PERSONAS` / `getServerCustomerPersona`) in `lib/scenario.ts`, and add Phase 2 request/response/report types in `lib/types.ts`.
 - [x] Write customer roleplay prompt (`buildCustomerSystemPrompt`, `buildCustomerConversationSteps`) and coaching evaluation prompt (`buildEvaluationSystemPrompt`, `buildEvaluationInputPrompt`) in `lib/prompts.ts`.
-- [x] Implement server-only `@google/genai` Interactions API wrapper (`ai.interactions.create` with `store: false`) in `lib/gemini.ts` reading `GEMINI_API_KEY` and `GEMINI_MODEL` (`gemini-4-hydrogen` default), with error mapping for missing key, auth errors, rate limits, and upstream failures.
+- [x] Implement server-only `@google/genai` Interactions API wrapper (`ai.interactions.create` with `store: false`, `20000ms` timeout) in `lib/gemini.ts` reading `GEMINI_API_KEY` and `GEMINI_MODEL`.
 - [x] Implement `lib/evaluation.ts` with `EVALUATION_RESPONSE_FORMAT` JSON schema and strict runtime validation (`parseAndValidateCoachingReport`) computing overall percentage from the five 0–5 scores.
 - [x] Implement `POST /api/customer-turn` (`app/api/customer-turn/route.ts`) with request validation, scenario lookup, and honest HTTP error responses (no fabricated replies).
 - [x] Implement `POST /api/evaluate` (`app/api/evaluate/route.ts`) validating transcript length and returning validated `CoachingReport` JSON.
@@ -45,12 +45,12 @@ Connect server-side Gemini Interactions API routes for realistic customer rolepl
 
 ## Phase 3: Testing, Documentation, and Deployment
 
-Execute the manual test suite, record real outcomes honestly, polish edge cases, and deploy to Vercel.
+Execute the verification suite, harden concurrency & cleanup, update all documentation, and deploy to Vercel.
 
-- [ ] Run every test case in `docs/TEST_PLAN.md` (`TC-01`–`TC-11`) in Chrome desktop and a non-Web-Speech browser (or denied-mic mode) with a live `GEMINI_API_KEY`.
-- [ ] Record actual pass/fail results, bugs encountered, root causes, and fixes in `docs/FAILURE_LOG.md`.
-- [ ] Update `docs/DEBUG_PLAYBOOK.md` and `docs/IMPLEMENTATION_PLAN.md` with any findings from testing.
-- [x] Verify `GEMINI_API_KEY` is never bundled in client output (`npm run build` check + `.next/static/**/*.js` scan passed; re-verify in browser DevTools during live testing).
+- [x] Audit & harden concurrency/cleanup (`isEvaluatingRef` single-flight evaluation lock, `pagehide` cleanup for mic & speech synthesis, responsive mobile spacing).
+- [x] Verify live production build (`npm run lint`, `npm run build`, `npx next start -p 3005`) and test `/`, `/api/customer-turn` (400 & multi-turn 200), and `/api/evaluate` (400 & 200 JSON report with verbatim transcript evidence).
+- [x] Verify `GEMINI_API_KEY` is never bundled in client output (`.next/static/**/*.js` scan passed; `.env.local` ignored by Git; `.env.example` contains placeholders only).
+- [x] Update `README.md`, `ARCHITECTURE.md`, `TEST_PLAN.md`, `DEBUG_PLAYBOOK.md`, `FAILURE_LOG.md`, `DECISIONS.md`, `DEMO_SCRIPT.md`, `PRIVACY.md`, and `IMPLEMENTATION_PLAN.md`.
 - [ ] Deploy to Vercel with `GEMINI_API_KEY` and `GEMINI_MODEL` configured in Vercel Project Environment Variables.
-- [ ] Re-verify live Vercel deployment in Chrome desktop (mic permission over HTTPS, voice loop, evaluation report, copy/download).
-- [ ] Perform a dry run using `docs/DEMO_SCRIPT.md`.
+- [ ] Run manual Chrome Desktop voice + fallback checks (`TC-01`–`TC-11` in `docs/TEST_PLAN.md`) and real-person testing on the deployed HTTPS URL; record actual outcomes in `docs/FAILURE_LOG.md` and `docs/TEST_PLAN.md`.
+- [ ] Record the 3-minute demo walkthrough following `docs/DEMO_SCRIPT.md`.
