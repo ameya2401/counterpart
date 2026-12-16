@@ -1,0 +1,404 @@
+import { DEFAULT_RECOGNITION_LANG } from "./scenario";
+import type { SpeechCapabilities, SpeechError } from "./types";
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+  confidence: number;
+}
+
+interface SpeechRecognitionResultLike {
+  readonly isFinal: boolean;
+  readonly length: number;
+  [index: number]: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionResultListLike {
+  readonly length: number;
+  [index: number]: SpeechRecognitionResultLike;
+}
+
+interface SpeechRecognitionEventLike extends Event {
+  readonly resultIndex: number;
+  readonly results: SpeechRecognitionResultListLike;
+}
+
+interface SpeechRecognitionErrorEventLike extends Event {
+  readonly error: string;
+  readonly message?: string;
+}
+
+interface SpeechRecognitionInstanceLike extends EventTarget {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onstart: ((this: SpeechRecognitionInstanceLike, ev: Event) => unknown) | null;
+  onresult:
+    | ((this: SpeechRecognitionInstanceLike, ev: SpeechRecognitionEventLike) => unknown)
+    | null;
+  onerror:
+    | ((this: SpeechRecognitionInstanceLike, ev: SpeechRecognitionErrorEventLike) => unknown)
+    | null;
+  onend: ((this: SpeechRecognitionInstanceLike, ev: Event) => unknown) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+}
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionInstanceLike;
+
+declare global {
+  interface Window {
+    SpeechRecognition?: SpeechRecognitionConstructor;
+    webkitSpeechRecognition?: SpeechRecognitionConstructor;
+  }
+}
+
+function getRecognitionConstructor(): SpeechRecognitionConstructor | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  return window.SpeechRecognition ?? window.webkitSpeechRecognition ?? null;
+}
+
+export function getSpeechCapabilities(): SpeechCapabilities {
+  if (typeof window === "undefined") {
+    return { recognitionSupported: false, synthesisSupported: false };
+  }
+
+  return {
+    recognitionSupported: getRecognitionConstructor() !== null,
+    synthesisSupported:
+      "speechSynthesis" in window && typeof SpeechSynthesisUtterance !== "undefined",
+  };
+}
+
+/**
+ * Requests microphone permission upfront via getUserMedia and immediately stops
+ * the stream tracks so Web Speech API can exclusively acquire the microphone.
+ */
+export async function ensureMicrophonePermission(): Promise<SpeechError | null> {
+  if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+    return null;
+  }
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    stream.getTracks().forEach((track) => track.stop());
+    return null;
+  } catch (err) {
+    const errorName = err instanceof DOMException ? err.name : "";
+    if (errorName === "NotAllowedError" || errorName === "SecurityError") {
+      return {
+        code: "permission-denied",
+        message:
+          "Microphone access was denied. Allow microphone access in Chrome site settings or continue using the text input fallback below.",
+      };
+    }
+    if (errorName === "NotFoundError" || errorName === "DevicesNotFoundError") {
+      return {
+        code: "no-microphone",
+        message:
+          "No active microphone was found. Connect a microphone or continue using the text input fallback below.",
+      };
+    }
+    return {
+      code: "unknown",
+      message:
+        "Could not access the microphone. Check your audio device settings or use the text input fallback below.",
+    };
+  }
+}
+
+export function mapRecognitionError(errorCode: string): SpeechError {
+  switch (errorCode) {
+    case "not-allowed":
+    case "service-not-allowed":
+      return {
+        code: "permission-denied",
+        message:
+          "Microphone permission is blocked. Enable microphone access in Chrome or use the text input fallback below.",
+      };
+    case "audio-capture":
+      return {
+        code: "no-microphone",
+        message:
+          "No working microphone was detected. Check your input device or use the text input fallback.",
+      };
+    case "no-speech":
+      return {
+        code: "no-speech",
+        message: "No speech was detected. Click Speak Turn to try again, or type your response.",
+      };
+    case "network":
+      return {
+        code: "network",
+        message:
+          "Browser speech recognition encountered a network error. Try speaking again or use the text input fallback.",
+      };
+    case "aborted":
+      return {
+        code: "aborted",
+        message: "Speech recognition stopped.",
+      };
+    default:
+      return {
+        code: "unknown",
+        message: `Speech recognition error (${errorCode || "unknown"}). You can retry or use the text input fallback.`,
+      };
+  }
+}
+
+export interface RecognitionTurnHandlers {
+  lang?: string;
+  onStart?: () => void;
+  onInterim?: (text: string) => void;
+  onFinal: (text: string) => void;
+  onError: (error: SpeechError) => void;
+  onEnd?: () => void;
+}
+
+export interface RecognitionHandle {
+  stop: () => void;
+  abort: () => void;
+}
+
+/**
+ * Starts a single turn-based SpeechRecognition session (continuous=false).
+ * Ensures final text is emitted at most once per recognition run and blocks
+ * starting while browser speechSynthesis is actively speaking.
+ */
+export function startRecognitionTurn(
+  handlers: RecognitionTurnHandlers
+): RecognitionHandle | null {
+  const RecognitionCtor = getRecognitionConstructor();
+  if (!RecognitionCtor) {
+    handlers.onError({
+      code: "unsupported",
+      message:
+        "Speech recognition is not supported in this browser. Use Chrome desktop for voice, or type your response below.",
+    });
+    return null;
+  }
+
+  if (
+    typeof window !== "undefined" &&
+    "speechSynthesis" in window &&
+    window.speechSynthesis.speaking
+  ) {
+    handlers.onError({
+      code: "aborted",
+      message: "Waiting for customer playback to finish before listening.",
+    });
+    return null;
+  }
+
+  const recognition = new RecognitionCtor();
+  recognition.lang = handlers.lang ?? DEFAULT_RECOGNITION_LANG;
+  recognition.continuous = false;
+  recognition.interimResults = true;
+  recognition.maxAlternatives = 1;
+
+  let settled = false;
+  let manuallyAborted = false;
+  let accumulatedFinal = "";
+  let lastInterim = "";
+
+  recognition.onstart = () => {
+    handlers.onStart?.();
+  };
+
+  recognition.onresult = (event) => {
+    if (settled) return;
+
+    let interimChunk = "";
+    for (let i = event.resultIndex; i < event.results.length; i += 1) {
+      const result = event.results[i];
+      const transcriptPart = result[0]?.transcript ?? "";
+      if (result.isFinal) {
+        accumulatedFinal = `${accumulatedFinal} ${transcriptPart}`.trim();
+      } else {
+        interimChunk = `${interimChunk} ${transcriptPart}`.trim();
+      }
+    }
+
+    lastInterim = interimChunk;
+    if (interimChunk) {
+      handlers.onInterim?.(interimChunk);
+    }
+
+    if (accumulatedFinal) {
+      settled = true;
+      handlers.onFinal(accumulatedFinal);
+      try {
+        recognition.stop();
+      } catch {
+        // Ignore if already stopping.
+      }
+    }
+  };
+
+  recognition.onerror = (event) => {
+    if (settled || manuallyAborted) return;
+    settled = true;
+    handlers.onError(mapRecognitionError(event.error));
+  };
+
+  recognition.onend = () => {
+    if (!settled && !manuallyAborted) {
+      const fallbackText = (accumulatedFinal || lastInterim).trim();
+      if (fallbackText) {
+        settled = true;
+        handlers.onFinal(fallbackText);
+      } else {
+        settled = true;
+        handlers.onError({
+          code: "no-speech",
+          message:
+            "Nothing was captured. Click Speak Turn to try again or use the text input fallback.",
+        });
+      }
+    }
+    handlers.onEnd?.();
+  };
+
+  try {
+    recognition.start();
+  } catch {
+    settled = true;
+    handlers.onError({
+      code: "unknown",
+      message: "Unable to start speech recognition. Try again or type your response.",
+    });
+    return null;
+  }
+
+  return {
+    stop: () => {
+      manuallyAborted = true;
+      settled = true;
+      try {
+        recognition.stop();
+      } catch {
+        // Ignore stop errors if recognition already ended.
+      }
+    },
+    abort: () => {
+      manuallyAborted = true;
+      settled = true;
+      try {
+        recognition.abort();
+      } catch {
+        // Ignore abort errors if recognition already ended.
+      }
+    },
+  };
+}
+
+function pickPreferredVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | null {
+  if (voices.length === 0) return null;
+
+  const indianEnglish = voices.find(
+    (v) => v.lang.toLowerCase().startsWith("en-in") && v.localService
+  ) ?? voices.find((v) => v.lang.toLowerCase().startsWith("en-in"));
+  if (indianEnglish) return indianEnglish;
+
+  const englishVoice = voices.find((v) => v.lang.toLowerCase().startsWith("en"));
+  return englishVoice ?? voices[0] ?? null;
+}
+
+export interface SpeakOptions {
+  text: string;
+  onStart?: () => void;
+  onEnd: () => void;
+  onError?: (error: SpeechError) => void;
+}
+
+/**
+ * Speaks customer text via window.speechSynthesis and invokes onEnd once playback
+ * completes so the caller can safely resume microphone listening.
+ */
+export function speakCustomerResponse(options: SpeakOptions): () => void {
+  if (
+    typeof window === "undefined" ||
+    !("speechSynthesis" in window) ||
+    typeof SpeechSynthesisUtterance === "undefined"
+  ) {
+    options.onEnd();
+    return () => {};
+  }
+
+  const synth = window.speechSynthesis;
+  let cancelled = false;
+  let finished = false;
+
+  const finishOnce = () => {
+    if (finished || cancelled) return;
+    finished = true;
+    options.onEnd();
+  };
+
+  try {
+    // Clear any stalled/queued utterances before speaking the latest turn.
+    synth.cancel();
+
+    const utterance = new SpeechSynthesisUtterance(options.text);
+    utterance.lang = DEFAULT_RECOGNITION_LANG;
+    utterance.rate = 1.0;
+    utterance.pitch = 1.0;
+
+    const preferredVoice = pickPreferredVoice(synth.getVoices());
+    if (preferredVoice) {
+      utterance.voice = preferredVoice;
+    }
+
+    utterance.onstart = () => {
+      if (!cancelled) {
+        options.onStart?.();
+      }
+    };
+
+    utterance.onend = () => {
+      finishOnce();
+    };
+
+    utterance.onerror = (event) => {
+      if (cancelled) return;
+      if (event.error !== "interrupted" && event.error !== "canceled") {
+        options.onError?.({
+          code: "synthesis-failed",
+          message: "Speech playback failed, but the response is shown in the transcript.",
+        });
+      }
+      finishOnce();
+    };
+
+    synth.speak(utterance);
+  } catch {
+    options.onError?.({
+      code: "synthesis-failed",
+      message: "Could not play audio response. Continue reading from the transcript.",
+    });
+    finishOnce();
+  }
+
+  return () => {
+    cancelled = true;
+    finished = true;
+    try {
+      synth.cancel();
+    } catch {
+      // Ignore cancel errors during cleanup.
+    }
+  };
+}
+
+export function stopAllSpeechSynthesis(): void {
+  if (typeof window !== "undefined" && "speechSynthesis" in window) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // Ignore cleanup errors.
+    }
+  }
+}
