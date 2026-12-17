@@ -5,6 +5,7 @@ import type { SessionStatus, Speaker } from "@/lib/types";
 interface StatusIndicatorProps {
   status: SessionStatus;
   currentSpeaker: Speaker | null;
+  customerName: string;
   voiceModeEnabled: boolean;
   exchangesCount: number;
   maxExchanges: number;
@@ -19,19 +20,20 @@ interface StatusDisplay {
 function getStatusDisplay(
   status: SessionStatus,
   currentSpeaker: Speaker | null,
+  customerName: string,
   voiceModeEnabled: boolean
 ): StatusDisplay {
   switch (status) {
     case "idle":
       return {
         label: "Ready",
-        detail: "Start a session to hear Neha's opening objection.",
+        detail: `Start a session to hear ${customerName}'s opening objection.`,
         dotClass: "bg-[#8f8f8f]",
       };
     case "speaking":
       return {
         label: "Speaking",
-        detail: "Neha is speaking. Microphone is paused to prevent echo.",
+        detail: `${customerName} is speaking. Microphone is paused to prevent echo.`,
         dotClass: "bg-[#171717] animate-pulse",
       };
     case "listening":
@@ -49,7 +51,7 @@ function getStatusDisplay(
     case "processing":
       return {
         label: "Processing",
-        detail: "Neha is considering your response...",
+        detail: `${customerName} is considering your response...`,
         dotClass: "bg-[#f5a623] animate-pulse",
       };
     case "evaluating":
@@ -79,11 +81,17 @@ function getStatusDisplay(
 export function StatusIndicator({
   status,
   currentSpeaker,
+  customerName,
   voiceModeEnabled,
   exchangesCount,
   maxExchanges,
 }: StatusIndicatorProps) {
-  const display = getStatusDisplay(status, currentSpeaker, voiceModeEnabled);
+  const display = getStatusDisplay(
+    status,
+    currentSpeaker,
+    customerName,
+    voiceModeEnabled
+  );
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-[#ebebeb] bg-[#ffffff] px-4 py-3">
@@ -99,7 +107,9 @@ export function StatusIndicator({
             </span>
             {currentSpeaker && (
               <span className="rounded-[6px] bg-[#f2f2f2] px-2 py-0.5 font-mono text-[11px] text-[#4d4d4d]">
-                {currentSpeaker === "customer" ? "Speaker: Neha" : "Speaker: You"}
+                {currentSpeaker === "customer"
+                  ? `Speaker: ${customerName}`
+                  : "Speaker: You"}
               </span>
             )}
           </div>

@@ -30,11 +30,14 @@ export interface PolicyReferenceItem {
   note?: string;
 }
 
+export type CustomerGender = "female" | "male";
+
 export interface ScenarioConfig {
   id: string;
   title: string;
   subtitle: string;
   customerName: string;
+  customerGender: CustomerGender;
   summary: string;
   repObjectives: string[];
   policyReference: PolicyReferenceItem[];
@@ -46,6 +49,7 @@ export interface ScenarioConfig {
 export interface ServerCustomerPersona {
   scenarioId: string;
   customerName: string;
+  customerGender?: CustomerGender;
   roleSummary: string;
   personalityTraits: string[];
   surfaceSituation: string[];

@@ -1,5 +1,5 @@
 import { DEFAULT_RECOGNITION_LANG } from "./scenario";
-import type { SpeechCapabilities, SpeechError } from "./types";
+import type { CustomerGender, SpeechCapabilities, SpeechError } from "./types";
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -211,20 +211,23 @@ export function startRecognitionTurn(
   recognition.onresult = (event) => {
     if (settled) return;
 
-    let interimChunk = "";
-    for (let i = event.resultIndex; i < event.results.length; i += 1) {
+    let finalFull = "";
+    let interimFull = "";
+    for (let i = 0; i < event.results.length; i += 1) {
       const result = event.results[i];
       const transcriptPart = result[0]?.transcript ?? "";
       if (result.isFinal) {
-        accumulatedFinal = `${accumulatedFinal} ${transcriptPart}`.trim();
+        finalFull = `${finalFull} ${transcriptPart}`.trim();
       } else {
-        interimChunk = `${interimChunk} ${transcriptPart}`.trim();
+        interimFull = `${interimFull} ${transcriptPart}`.trim();
       }
     }
 
-    lastInterim = interimChunk;
-    if (interimChunk) {
-      handlers.onInterim?.(interimChunk);
+    accumulatedFinal = finalFull;
+    const combinedInterim = `${finalFull} ${interimFull}`.trim();
+    lastInterim = combinedInterim;
+    if (combinedInterim) {
+      handlers.onInterim?.(combinedInterim);
     }
 
     if (accumulatedFinal) {
@@ -295,20 +298,115 @@ export function startRecognitionTurn(
   };
 }
 
-function pickPreferredVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | null {
+const FEMALE_VOICE_HINTS = [
+  "neerja",
+  "heera",
+  "lekha",
+  "veena",
+  "raveena",
+  "priya",
+  "swara",
+  "aditi",
+  "kajal",
+  "zira",
+  "aria",
+  "jenny",
+  "samantha",
+  "victoria",
+  "karen",
+  "female",
+];
+
+const MALE_VOICE_HINTS = [
+  "ravi",
+  "prabhat",
+  "madhur",
+  "arjun",
+  "hemant",
+  "david",
+  "mark",
+  "guy",
+  "ryan",
+  "andrew",
+  "george",
+  "daniel",
+  "alex",
+  "male",
+];
+
+function isLikelyFemaleVoice(voice: SpeechSynthesisVoice): boolean {
+  const name = voice.name.toLowerCase();
+  return FEMALE_VOICE_HINTS.some((hint) => name.includes(hint));
+}
+
+function isLikelyMaleVoice(voice: SpeechSynthesisVoice): boolean {
+  const name = voice.name.toLowerCase();
+  return (
+    !isLikelyFemaleVoice(voice) &&
+    MALE_VOICE_HINTS.some((hint) => name.includes(hint))
+  );
+}
+
+function pickPreferredVoice(
+  voices: SpeechSynthesisVoice[],
+  voiceGender: CustomerGender = "female"
+): SpeechSynthesisVoice | null {
   if (voices.length === 0) return null;
 
-  const indianEnglish = voices.find(
-    (v) => v.lang.toLowerCase().startsWith("en-in") && v.localService
-  ) ?? voices.find((v) => v.lang.toLowerCase().startsWith("en-in"));
-  if (indianEnglish) return indianEnglish;
+  const isEnIn = (v: SpeechSynthesisVoice) => v.lang.toLowerCase().startsWith("en-in");
+  const isEn = (v: SpeechSynthesisVoice) => v.lang.toLowerCase().startsWith("en");
 
-  const englishVoice = voices.find((v) => v.lang.toLowerCase().startsWith("en"));
-  return englishVoice ?? voices[0] ?? null;
+  if (voiceGender === "male") {
+    return (
+      voices.find((v) => isEnIn(v) && isLikelyMaleVoice(v) && v.localService) ??
+      voices.find((v) => isEnIn(v) && isLikelyMaleVoice(v)) ??
+      voices.find((v) => isEn(v) && isLikelyMaleVoice(v) && v.localService) ??
+      voices.find((v) => isEn(v) && isLikelyMaleVoice(v)) ??
+      voices.find((v) => isEnIn(v) && !isLikelyFemaleVoice(v)) ??
+      voices.find((v) => isEn(v) && !isLikelyFemaleVoice(v)) ??
+      voices.find((v) => isEnIn(v)) ??
+      voices.find((v) => isEn(v)) ??
+      voices[0] ??
+      null
+    );
+  }
+
+  const jennyVoice =
+    voices.find((v) => v.name.toLowerCase().includes("jenny") && v.localService) ??
+    voices.find((v) => v.name.toLowerCase().includes("jenny"));
+  if (jennyVoice) return jennyVoice;
+
+  return (
+    voices.find((v) => isEnIn(v) && isLikelyFemaleVoice(v) && v.localService) ??
+    voices.find((v) => isEnIn(v) && isLikelyFemaleVoice(v)) ??
+    voices.find((v) => isEn(v) && isLikelyFemaleVoice(v)) ??
+    voices.find((v) => isEnIn(v) && v.localService) ??
+    voices.find((v) => isEnIn(v)) ??
+    voices.find((v) => isEn(v)) ??
+    voices[0] ??
+    null
+  );
+}
+
+/**
+ * Normalizes currency symbols, dashes, and shorthand so browser TTS
+ * pronounces customer lines accurately without changing the displayed transcript.
+ */
+function normalizeTextForSpeech(text: string): string {
+  return text
+    .replace(/₹\s*([\d,]+(?:\.\d+)?(?:\s*(?:lakh|lakhs|crore|crores))?)/gi, "$1 rupees")
+    .replace(/₹/g, "rupees ")
+    .replace(/\s*[—–]\s*/g, ", ")
+    .replace(/\s*\/\s*(policy\s+year|year|day|month)/gi, " per $1")
+    .replace(/[*_`#]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export interface SpeakOptions {
   text: string;
+  voiceGender?: CustomerGender;
+  rate?: number;
   onStart?: () => void;
   onEnd: () => void;
   onError?: (error: SpeechError) => void;
@@ -342,12 +440,16 @@ export function speakCustomerResponse(options: SpeakOptions): () => void {
     // Clear any stalled/queued utterances before speaking the latest turn.
     synth.cancel();
 
-    const utterance = new SpeechSynthesisUtterance(options.text);
-    utterance.lang = DEFAULT_RECOGNITION_LANG;
-    utterance.rate = 1.0;
+    const spokenText = normalizeTextForSpeech(options.text);
+    const utterance = new SpeechSynthesisUtterance(spokenText);
+    const preferredVoice = pickPreferredVoice(
+      synth.getVoices(),
+      options.voiceGender ?? "female"
+    );
+    utterance.lang = preferredVoice ? preferredVoice.lang : DEFAULT_RECOGNITION_LANG;
+    utterance.rate = options.rate ?? 1.3;
     utterance.pitch = 1.0;
 
-    const preferredVoice = pickPreferredVoice(synth.getVoices());
     if (preferredVoice) {
       utterance.voice = preferredVoice;
     }
