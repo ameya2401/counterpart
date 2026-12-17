@@ -16,6 +16,10 @@ export const metadata: Metadata = {
   title: "Counterpart — Voice Sales Training",
   description:
     "Practice the difficult conversation before it happens. AI voice sales training prototype.",
+  icons: {
+    icon: "/counterpart-favicon.jpeg",
+    apple: "/counterpart-favicon.jpeg",
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

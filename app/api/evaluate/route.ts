@@ -117,6 +117,7 @@ export async function POST(request: Request) {
       input: inputPrompt,
       maxOutputTokens: 1600,
       temperature: 0.2,
+      thinkingLevel: "low",
       responseFormat: EVALUATION_RESPONSE_FORMAT,
     });
 

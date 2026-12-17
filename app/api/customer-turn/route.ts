@@ -108,8 +108,9 @@ export async function POST(request: Request) {
     const reply = await runModelInteraction({
       systemInstruction,
       input: steps,
-      maxOutputTokens: 260,
+      maxOutputTokens: 160,
       temperature: 0.65,
+      thinkingLevel: "minimal",
     });
 
     return NextResponse.json({ reply });

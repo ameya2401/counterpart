@@ -46,8 +46,16 @@ export function getConfiguredGeminiModel(): string {
   return process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
 }
 
-function createClient(): GoogleGenAI {
-  return new GoogleGenAI({ apiKey: getServerApiKey() });
+let cachedClient: GoogleGenAI | null = null;
+let cachedApiKey: string | null = null;
+
+function getClient(): GoogleGenAI {
+  const apiKey = getServerApiKey();
+  if (!cachedClient || cachedApiKey !== apiKey) {
+    cachedClient = new GoogleGenAI({ apiKey });
+    cachedApiKey = apiKey;
+  }
+  return cachedClient;
 }
 
 function extractTextFromInteraction(
@@ -140,13 +148,14 @@ export interface RunModelInteractionParams {
   input: Interactions.InteractionCreateParams["input"];
   maxOutputTokens?: number;
   temperature?: number;
+  thinkingLevel?: "minimal" | "low" | "medium" | "high";
   responseFormat?: Interactions.InteractionCreateParams["response_format"];
 }
 
 export async function runModelInteraction(
   params: RunModelInteractionParams
 ): Promise<string> {
-  const ai = createClient();
+  const ai = getClient();
   const model = getConfiguredGeminiModel();
 
   try {
@@ -159,6 +168,7 @@ export async function runModelInteraction(
         generation_config: {
           max_output_tokens: params.maxOutputTokens ?? 400,
           temperature: params.temperature ?? 0.6,
+          thinking_level: params.thinkingLevel,
         },
         response_format: params.responseFormat,
       },

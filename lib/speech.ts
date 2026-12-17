@@ -495,6 +495,16 @@ export function speakCustomerResponse(options: SpeakOptions): () => void {
   };
 }
 
+export function warmUpSpeechVoices(): void {
+  if (typeof window !== "undefined" && "speechSynthesis" in window) {
+    try {
+      window.speechSynthesis.getVoices();
+    } catch {
+      // Ignore voice warm-up errors.
+    }
+  }
+}
+
 export function stopAllSpeechSynthesis(): void {
   if (typeof window !== "undefined" && "speechSynthesis" in window) {
     try {

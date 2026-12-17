@@ -14,6 +14,7 @@ import {
   speakCustomerResponse,
   startRecognitionTurn,
   stopAllSpeechSynthesis,
+  warmUpSpeechVoices,
   type RecognitionHandle,
 } from "@/lib/speech";
 import type {
@@ -194,6 +195,7 @@ export function VoiceSession({ scenario = RENEWAL_SCENARIO }: VoiceSessionProps)
   }, []);
 
   useEffect(() => {
+    warmUpSpeechVoices();
     const handlePageHide = () => {
       sessionRunIdRef.current += 1;
       stopActiveAudioAndMic();
