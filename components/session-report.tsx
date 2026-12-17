@@ -211,7 +211,7 @@ export function SessionReport({
             </h2>
             <p className="mt-1 text-[14px] leading-5 text-[#4d4d4d]">
               {repTurns === 0
-                ? "You ended the session before responding to Neha. Start a new session and complete at least one turn to receive a coaching report."
+                ? `You ended the session before responding to ${customerName}. Start a new session and complete at least one turn to receive a coaching report.`
                 : "Coaching report is unavailable."}
             </p>
           </div>

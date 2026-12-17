@@ -43,7 +43,7 @@ export function buildCustomerSystemPrompt(
     "",
     `OPENING LINE YOU ALREADY SPOKE TO START THE CALL:\n"${persona.openingStatement}"`,
     "",
-    "Reply ONLY with Neha's next spoken words—no stage directions, no quotation marks around the whole reply, and no speaker prefix.",
+    `Reply ONLY with ${persona.customerName}'s next spoken words—no stage directions, no quotation marks around the whole reply, and no speaker prefix.`,
   ].join("\n");
 }
 
@@ -136,10 +136,10 @@ export function buildEvaluationSystemPrompt(
     ...persona.hiddenInformation.map((info) => `- Customer hidden context: ${info}`),
     "",
     "FIVE EVALUATION CRITERIA (score each strictly as an integer from 0 to 5):",
-    "1. discovery_and_questioning: Discovery and questioning (uncovered why Neha wants to switch and what matters beyond price).",
-    "2. active_listening_and_empathy: Active listening and empathy (acknowledged price concern and responded directly to what Neha said).",
-    "3. objection_handling: Objection handling (addressed scepticism calmly without guessing competitor terms or relying on vague pitches).",
-    "4. product_explanation_accuracy: Product explanation accuracy (accurately stated ₹10 lakh sum insured, ₹18,400 premium, 1 restoration/year after base exhausted, and 24-month selected-condition waiting period without inventing facts).",
+    `1. discovery_and_questioning: Discovery and questioning (uncovered why ${persona.customerName} is considering this decision and what matters beyond the surface objection).`,
+    `2. active_listening_and_empathy: Active listening and empathy (acknowledged ${persona.customerName}'s concern and responded directly to what they said).`,
+    "3. objection_handling: Objection handling (addressed scepticism calmly without guessing unknown external terms or relying on vague pitches).",
+    "4. product_explanation_accuracy: Product explanation accuracy (accurately explained only the ground-truth fictional policy facts listed above without inventing facts).",
     "5. establishing_next_step: Establishing a next step (proposed a reasonable, concrete next step).",
     "",
     "SCORING SCALE (0-5):",

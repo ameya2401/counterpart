@@ -22,6 +22,7 @@ import type {
   CustomerTurnResponse,
   EvaluateResponse,
   InputMethod,
+  ScenarioConfig,
   SessionStatus,
   Speaker,
   SpeechCapabilities,
@@ -83,6 +84,7 @@ function toHistoryItems(turns: TranscriptTurn[]): ConversationHistoryItem[] {
 }
 
 async function requestCustomerTurn(
+  scenarioId: string,
   history: ConversationHistoryItem[],
   currentStatement: string
 ): Promise<string> {
@@ -90,7 +92,7 @@ async function requestCustomerTurn(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      scenarioId: RENEWAL_SCENARIO.id,
+      scenarioId,
       currentStatement,
       history,
     }),
@@ -111,13 +113,14 @@ async function requestCustomerTurn(
 }
 
 async function requestEvaluation(
+  scenarioId: string,
   turns: TranscriptTurn[]
 ): Promise<CoachingReport> {
   const response = await fetch("/api/evaluate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      scenarioId: RENEWAL_SCENARIO.id,
+      scenarioId,
       transcript: toHistoryItems(turns),
     }),
   });
@@ -136,7 +139,11 @@ async function requestEvaluation(
   return payload.report;
 }
 
-export function VoiceSession() {
+interface VoiceSessionProps {
+  scenario?: ScenarioConfig;
+}
+
+export function VoiceSession({ scenario = RENEWAL_SCENARIO }: VoiceSessionProps) {
   const capabilities = useSyncExternalStore(
     subscribeCapabilities,
     getClientCapabilitiesSnapshot,
@@ -228,7 +235,10 @@ export function VoiceSession() {
     setReport(null);
 
     try {
-      const evaluatedReport = await requestEvaluation(turnsToEvaluate);
+      const evaluatedReport = await requestEvaluation(
+        scenario.id,
+        turnsToEvaluate
+      );
       if (runId !== sessionRunIdRef.current) return;
       setReport(evaluatedReport);
       setStatus("ended");
@@ -243,7 +253,7 @@ export function VoiceSession() {
     } finally {
       isEvaluatingRef.current = false;
     }
-  }, []);
+  }, [scenario.id]);
 
   const finishSession = useCallback(
     (reachedLimit: boolean) => {
@@ -284,6 +294,7 @@ export function VoiceSession() {
 
       cancelSpeechRef.current = speakCustomerResponse({
         text: customerText,
+        voiceGender: scenario.customerGender,
         onError: (speechErr) => {
           if (runId !== sessionRunIdRef.current) return;
           setErrorMessage(speechErr.message);
@@ -292,7 +303,7 @@ export function VoiceSession() {
           cancelSpeechRef.current = null;
           if (runId !== sessionRunIdRef.current) return;
 
-          if (repTurnsSoFar >= RENEWAL_SCENARIO.maxRepresentativeTurns) {
+          if (repTurnsSoFar >= scenario.maxRepresentativeTurns) {
             finishSession(true);
             return;
           }
@@ -306,7 +317,7 @@ export function VoiceSession() {
         },
       });
     },
-    [finishSession]
+    [finishSession, scenario.customerGender, scenario.maxRepresentativeTurns]
   );
 
   useEffect(() => {
@@ -363,7 +374,7 @@ export function VoiceSession() {
       setCurrentSpeaker("customer");
 
       try {
-        const reply = await requestCustomerTurn(priorHistory, cleaned);
+        const reply = await requestCustomerTurn(scenario.id, priorHistory, cleaned);
         if (runId !== sessionRunIdRef.current) return;
 
         const customerTurn = createTurn("customer", reply);
@@ -382,11 +393,11 @@ export function VoiceSession() {
         setErrorMessage(
           err instanceof Error
             ? err.message
-            : "Could not get Neha's response. Your turn is preserved—please retry."
+            : `Could not get ${scenario.customerName}'s response. Your turn is preserved—please retry.`
         );
       }
     };
-  }, [speakAndThenListen]);
+  }, [scenario.customerName, scenario.id, speakAndThenListen]);
 
   useEffect(() => {
     beginListeningRef.current = (runId: number) => {
@@ -473,12 +484,12 @@ export function VoiceSession() {
     voiceModeRef.current = canUseVoice;
     setVoiceModeEnabled(canUseVoice);
 
-    const openingTurn = createTurn("customer", RENEWAL_SCENARIO.openingStatement);
+    const openingTurn = createTurn("customer", scenario.openingStatement);
     const initialTranscript = [openingTurn];
     transcriptRef.current = initialTranscript;
     setTranscript(initialTranscript);
 
-    speakAndThenListen(RENEWAL_SCENARIO.openingStatement, runId, 0);
+    speakAndThenListen(scenario.openingStatement, runId, 0);
   }
 
   function handleSpeakTurn() {
@@ -570,9 +581,10 @@ export function VoiceSession() {
       <StatusIndicator
         status={status}
         currentSpeaker={currentSpeaker}
+        customerName={scenario.customerName}
         voiceModeEnabled={voiceModeEnabled}
         exchangesCount={representativeTurnCount}
-        maxExchanges={RENEWAL_SCENARIO.maxRepresentativeTurns}
+        maxExchanges={scenario.maxRepresentativeTurns}
       />
 
       {errorMessage && (
@@ -690,7 +702,7 @@ export function VoiceSession() {
               disabled={!canSubmitTurn}
               placeholder={
                 canSubmitTurn
-                  ? "Type your response to Neha..."
+                  ? `Type your response to ${scenario.customerName}...`
                   : "Wait for current turn to complete..."
               }
               className="h-9 flex-1 rounded-[6px] border border-[#ebebeb] bg-[#ffffff] px-3 text-[14px] text-[#171717] placeholder:text-[#a1a1a1] focus:border-[#171717] focus:outline-none disabled:bg-[#fafafa] disabled:text-[#a1a1a1]"
@@ -709,8 +721,8 @@ export function VoiceSession() {
       {(status === "evaluating" || status === "ended") && (
         <SessionReport
           turns={transcript}
-          customerName={RENEWAL_SCENARIO.customerName}
-          scenarioTitle={RENEWAL_SCENARIO.title}
+          customerName={scenario.customerName}
+          scenarioTitle={scenario.title}
           limitReached={limitReached}
           isEvaluating={status === "evaluating"}
           evaluationError={evaluationError}
@@ -723,7 +735,7 @@ export function VoiceSession() {
       <Transcript
         turns={transcript}
         interimText={interimText}
-        customerName={RENEWAL_SCENARIO.customerName}
+        customerName={scenario.customerName}
       />
     </div>
   );
